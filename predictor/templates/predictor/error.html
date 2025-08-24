@@ -1,0 +1,27 @@
+<!-- predictor/templates/predictor/error.html -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Prediction Error</title>
+    {% load static %}
+    <link rel="stylesheet" href="{% static 'predictor/css/style.css' %}">
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Cricket Match Predictor</h1>
+            <p>Prediction Error</p>
+        </header>
+
+        <main>
+            <div class="error-container">
+                <div class="error-message">
+                    ⚠️ {{ error }}
+                </div>
+                <a href="{% url 'predictor:index' %}" class="btn primary">Try Again</a>
+            </div>
+        </main>
+    </div>
+</body>
+</html>

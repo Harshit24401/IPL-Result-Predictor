@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Match Prediction Result</title>
+    {% load static %}
+    <link rel="stylesheet" href="{% static 'predictor/css/style.css' %}">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.min.js"></script>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Cricket Match Predictor</h1>
+            <p>Prediction Results</p>
+        </header>
+
+        <main>
+            <div class="result-container">
+                <div class="match-details card">
+                    <h2>Match Overview</h2>
+                    <div class="team-comparison">
+                        <div class="team {% if predicted_winner == team1 %}winner{% endif %}">
+                            <h3>{{ team1 }}</h3>
+                            <div class="probability-bar">
+                                <div class="probability-fill" style="width: {{ team1_win_prob }}%"></div>
+                                <span class="probability-text">{{ team1_win_prob|floatformat:1 }}%</span>
+                            </div>
+                        </div>
+                        
+                        <div class="versus">VS</div>
+                        
+                        <div class="team {% if predicted_winner == team2 %}winner{% endif %}">
+                            <h3>{{ team2 }}</h3>
+                            <div class="probability-bar">
+                                <div class="probability-fill" style="width: {{ team2_win_prob }}%"></div>
+                                <span class="probability-text">{{ team2_win_prob|floatformat:1 }}%</span>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div class="match-meta">
+                        <p><strong>Venue:</strong> {{ venue }}</p>
+                        <p><strong>Toss Winner:</strong> {{ toss_winner }}</p>
+                        <p><strong>Toss Decision:</strong> {{ toss_decision|title }} First</p>
+                    </div>
+                </div>
+<!--
+                <div class="prediction-factors card">
+                    <h2>Key Influencing Factors</h2>
+                    <ul class="factor-list">
+                        {% for factor in prediction_factors %}
+                        <li class="factor">
+                            <span class="factor-name">{{ factor.name }}</span>
+                            <div class="factor-impact-bar">
+                                <div class="impact-fill" style="width: {{ factor.impact }}%"></div>
+                                <span class="impact-value">{{ factor.impact }}%</span>
+                            </div>
+                        </li>
+                        {% endfor %}
+                    </ul>
+                </div>
+
+                <div class="key-statistics card">
+                    <h2>Performance Analysis</h2>
+                    <div class="stats-grid">
+                        <div class="stat-box">
+                            <h3>{{ team1 }} Season Stats</h3>
+                            <div class="stat-item">
+                                <span>Wins</span>
+                                <span class="stat-value">{{ team1_season_stats.wins }}</span>
+                            </div>
+                            <div class="stat-item">
+                                <span>Losses</span>
+                                <span class="stat-value">{{ team1_season_stats.losses }}</span>
+                            </div>
+                            <div class="stat-item highlight">
+                                <span>Win Rate</span>
+                                <span class="stat-value">{{ team1_season_stats.win_rate }}%</span>
+                            </div>
+                        </div>
+                        
+                        <div class="stat-box">
+                            <h3>{{ team2 }} Season Stats</h3>
+                            <div class="stat-item">
+                                <span>Wins</span>
+                                <span class="stat-value">{{ team2_season_stats.wins }}</span>
+                            </div>
+                            <div class="stat-item">
+                                <span>Losses</span>
+                                <span class="stat-value">{{ team2_season_stats.losses }}</span>
+                            </div>
+                            <div class="stat-item highlight">
+                                <span>Win Rate</span>
+                                <span class="stat-value">{{ team2_season_stats.win_rate }}%</span>
+                            </div>
+                        </div>
+                        
+                        <div class="stat-box">
+                            <h3>Head-to-Head</h3>
+                            <div class="stat-item">
+                                <span>{{ team1 }} Wins</span>
+                                <span class="stat-value">{{ h2h_stats.team1_wins }}</span>
+                            </div>
+                            <div class="stat-item">
+                                <span>{{ team2 }} Wins</span>
+                                <span class="stat-value">{{ h2h_stats.team2_wins }}</span>
+                            </div>
+                            <div class="stat-item highlight">
+                                <span>Last Meeting</span>
+                                <span class="stat-value">{{ h2h_stats.last_meeting_result }}</span>
+                            </div>
+                        </div>
+                        
+                        <div class="stat-box">
+                            <h3>Venue Insights</h3>
+                            <div class="stat-item">
+                                <span>Total Matches</span>
+                                <span class="stat-value">{{ venue_stats.total_matches }}</span>
+                            </div>
+                            <div class="stat-item">
+                                <span>{{ team1 }} Wins</span>
+                                <span class="stat-value">{{ venue_stats.team1_wins }}</span>
+                            </div>
+                            <div class="stat-item">
+                                <span>{{ team2 }} Wins</span>
+                                <span class="stat-value">{{ venue_stats.team2_wins }}</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            -->
+                <div class="prediction-result card highlight">
+                    <div class="result-header">
+                        <h2>Final Prediction</h2>
+                        <div class="confidence">Confidence: {{ probability|floatformat:1 }}%</div>
+                    </div>
+                    <div class="winner-display">
+                        {{ predicted_winner }} <span class="trophy">🏆</span>
+                    </div>
+                </div>
+                <div class="model-metrics card">
+                    <h2>Model Performance Metrics</h2>
+                    <div class="metrics-grid">
+                        <div class="metric-item">
+                            <span class="metric-label">Accuracy</span>
+                            <span class="metric-value">{{ performance_metrics.accuracy }}%</span>
+                        </div>
+                        <div class="metric-item">
+                            <span class="metric-label">Precision</span>
+                            <span class="metric-value">{{ performance_metrics.precision }}%</span>
+                        </div>
+                        <div class="metric-item">
+                            <span class="metric-label">Recall</span>
+                            <span class="metric-value">{{ performance_metrics.recall }}%</span>
+                        </div>
+                        <div class="metric-item">
+                            <span class="metric-label">F1 Score</span>
+                            <span class="metric-value">{{ performance_metrics.f1_score }}%</span>
+                        </div>
+                    </div>
+
+                    <div class="confusion-matrix">
+                        <h3>Confusion Matrix</h3>
+                        <div class="matrix-grid">
+                            <div class="matrix-cell true-negative">
+                                <span>TN: {{ performance_metrics.confusion_matrix.true_negative }}</span>
+                            </div>
+                            <div class="matrix-cell false-positive">
+                                <span>FP: {{ performance_metrics.confusion_matrix.false_positive }}</span>
+                            </div>
+                            <div class="matrix-cell false-negative">
+                                <span>FN: {{ performance_metrics.confusion_matrix.false_negative }}</span>
+                            </div>
+                            <div class="matrix-cell true-positive">
+                                <span>TP: {{ performance_metrics.confusion_matrix.true_positive }}</span>
+                            </div>
+                        </div>
+                        <div class="matrix-legend">
+                            <span>Actual ￫</span>
+                            <span>Predicted →</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="disclaimer">
+                    <p>Note: Predictions are based on historical data and machine learning analysis. Actual match outcomes may vary depending on real-time conditions and player performance.</p>
+                </div>
+
+                <div class="action-buttons">
+                    <a href="{% url 'predictor:index' %}" class="btn primary">New Prediction</a>
+                    <button class="btn secondary" id="share-results">Share Results</button>
+                </div>
+            </div>
+        </main>
+
+        <footer>
+            <p>&copy; 2025 Cricket Match Predictor | Machine Learning Project</p>
+            <div class="model-info">
+                <span>Model v2.1.4 | Updated: March 2024</span>
+            </div>
+        </footer>
+    </div>
+
+    <script src="{% static 'predictor/js/script.js' %}"></script>
+    <script>
+        $(document).ready(function() {
+            // Animate all progress bars
+            $('.probability-fill, .impact-fill').each(function() {
+                const targetWidth = $(this).attr('style').match(/width: (\d+)%/)[1];
+                $(this).css('width', '0').animate({width: targetWidth + '%'}, 800);
+            });
+
+            // Add interaction to stat boxes
+            $('.stat-box').hover(
+                function() {
+                    $(this).addClass('active').find('.stat-value').addClass('pop');
+                },
+                function() {
+                    $(this).removeClass('active').find('.stat-value').removeClass('pop');
+                }
+            );
+
+            // Share results functionality
+            $('#share-results').click(function() {
+                navigator.clipboard.writeText(window.location.href);
+                alert('Prediction link copied to clipboard!');
+            });
+        });
+    </script>
+</body>
+</html>
