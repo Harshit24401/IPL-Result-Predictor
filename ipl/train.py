@@ -25,7 +25,6 @@ import sklearn
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.inspection import permutation_importance
 from sklearn.metrics import accuracy_score, brier_score_loss, log_loss, roc_auc_score
-from sklearn.model_selection import GridSearchCV
 
 from ipl.features import FEATURES, FeatureEngine, build_feature_table, load_processed, swap
 
@@ -36,12 +35,13 @@ ARTIFACTS = Path("artifacts")
 RANDOM_STATE = 42
 
 ELO_GRID = {"elo_k": [16, 24, 32], "elo_regress": [0.0, 0.25, 0.5]}
-RF_GRID = {
-    "n_estimators": [300, 600],
-    "max_depth": [4, 6, 8, None],
-    "min_samples_leaf": [5, 10, 20],
-    "max_features": ["sqrt", 0.5],
-}
+# Final configuration, chosen in the improvement round (ipl/experiment.py) by the lowest
+# pooled log-loss on the 2023-24 dev seasons, without looking at the test seasons.
+# Every variant tried is listed in reports/experiments.csv.
+CHOSEN_FEATURES = FEATURES[:13] + ["nrr_diff"]
+CHOSEN_HALF_LIFE = 2  # seasons
+CHOSEN_ELO_MOV = 1.0
+CHOSEN_RF = {"n_estimators": 400, "max_depth": 3, "min_samples_leaf": 20, "max_features": "sqrt"}
 CALIBRATION_EDGES = [0.0, 0.35, 0.45, 0.55, 0.65, 1.0]
 
 
@@ -60,6 +60,23 @@ def season_folds(df: pd.DataFrame) -> list[tuple[np.ndarray, np.ndarray]]:
         if len(tr) and len(va):
             folds.append((tr, va))
     return folds
+
+
+def dev_folds(df: pd.DataFrame, eval_seasons: list[int]) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Folds for the improvement round: for each dev season s, train on seasons < s and
+    evaluate on s. Test seasons (> TRAIN_LAST_SEASON) are never touched here."""
+    seasons = df["season"].to_numpy()
+    return [(np.where(seasons < s)[0], np.where(seasons == s)[0]) for s in eval_seasons]
+
+
+def recency_weights(seasons: pd.Series, last_season: int, half_life: float | None) -> np.ndarray:
+    """Sample weight that halves every `half_life` seasons back from `last_season`.
+    Why: the game changed (Impact Player rule from 2023, higher scoring), so recent
+    seasons describe the next match better than 2010 does. None = all weights 1."""
+    s = np.asarray(seasons, dtype=float)
+    if half_life is None:
+        return np.ones_like(s)
+    return 0.5 ** ((last_season - s) / half_life)
 
 
 def _acc_with_ties(score: pd.Series, y: pd.Series) -> float:
@@ -92,12 +109,12 @@ def bootstrap_ci(y_true, y_pred, n: int = 2000, seed: int = RANDOM_STATE) -> tup
     return float(np.percentile(accs, 2.5)), float(np.percentile(accs, 97.5))
 
 
-def predict_both_ways(model, df: pd.DataFrame) -> np.ndarray:
+def predict_both_ways(model, df: pd.DataFrame, features: list[str] = FEATURES) -> np.ndarray:
     """P(team1 wins), averaged over both orientations so the answer cannot depend on
     which team was typed first."""
-    p = model.predict_proba(df[FEATURES])[:, 1]
-    sw = pd.DataFrame([swap(r) for r in df[FEATURES].to_dict("records")])
-    p_sw = model.predict_proba(sw[FEATURES])[:, 1]
+    p = model.predict_proba(df[features])[:, 1]
+    sw = pd.DataFrame([swap(r) for r in df[features].to_dict("records")])
+    p_sw = model.predict_proba(sw[features])[:, 1]
     return (p + (1 - p_sw)) / 2
 
 
@@ -105,17 +122,17 @@ def _decided(table: pd.DataFrame) -> pd.DataFrame:
     return table.dropna(subset=["team1_won"]).reset_index(drop=True)
 
 
-def choose_elo(matches, innings) -> tuple[dict, float]:
+def choose_elo(matches, innings, mov: float = CHOSEN_ELO_MOV) -> tuple[dict, float]:
     """Pick Elo K and season regression by how well Elo alone predicts TRAINING seasons."""
     best, best_loss = None, np.inf
     for k in ELO_GRID["elo_k"]:
         for reg in ELO_GRID["elo_regress"]:
-            t = _decided(build_feature_table(matches, innings, FeatureEngine(k, reg)))
+            t = _decided(build_feature_table(matches, innings, FeatureEngine(k, reg, mov)))
             t = t[(t.season >= FIRST_TRAIN_SEASON) & (t.season <= TRAIN_LAST_SEASON)]
             p = 1 / (1 + 10 ** (-t.elo_diff / 400))
             loss = log_loss(t.team1_won, p, labels=[0, 1])
             if loss < best_loss:
-                best, best_loss = {"elo_k": k, "elo_regress": reg}, loss
+                best, best_loss = {"elo_k": k, "elo_regress": reg, "elo_mov": mov}, loss
     return best, float(best_loss)
 
 
@@ -138,22 +155,20 @@ def main() -> None:
     train = table[(table.season >= FIRST_TRAIN_SEASON) & (table.season <= TRAIN_LAST_SEASON)].reset_index(drop=True)
     test = table[table.season > TRAIN_LAST_SEASON].reset_index(drop=True)
     train_aug = augment(train)
+    feats = CHOSEN_FEATURES
 
-    search = GridSearchCV(
-        RandomForestClassifier(random_state=RANDOM_STATE),
-        RF_GRID, scoring="neg_log_loss", cv=season_folds(train_aug), n_jobs=-1, refit=True,
-    )
-    search.fit(train_aug[FEATURES], train_aug["team1_won"].astype(int))
-    model = search.best_estimator_
-    print("best params", search.best_params_, round(-search.best_score_, 4))
+    model = RandomForestClassifier(random_state=RANDOM_STATE, n_jobs=-1, **CHOSEN_RF)
+    model.fit(train_aug[feats], train_aug["team1_won"].astype(int),
+              sample_weight=recency_weights(train_aug.season, TRAIN_LAST_SEASON, CHOSEN_HALF_LIFE))
+    dev = pd.read_csv("reports/experiments.csv").iloc[0].to_dict()
 
     # ---- the one and only look at the test seasons ----
     y = test["team1_won"].astype(int).to_numpy()
-    p = predict_both_ways(model, test)
+    p = predict_both_ways(model, test, feats)
     pred = (p > 0.5).astype(int)
     lo, hi = bootstrap_ci(y, pred)
     test_aug = augment(test)
-    imp = permutation_importance(model, test_aug[FEATURES], test_aug["team1_won"].astype(int),
+    imp = permutation_importance(model, test_aug[feats], test_aug["team1_won"].astype(int),
                                  scoring="neg_log_loss", n_repeats=20, random_state=RANDOM_STATE, n_jobs=-1)
     metrics = {
         "test": {
@@ -165,9 +180,11 @@ def main() -> None:
         "calibration": calibration(y, p),
         "feature_importance": sorted(
             [{"feature": f, "importance": float(m), "std": float(s)}
-             for f, m, s in zip(FEATURES, imp.importances_mean, imp.importances_std)],
+             for f, m, s in zip(feats, imp.importances_mean, imp.importances_std)],
             key=lambda d: -d["importance"]),
-        "cv_best": {"params": search.best_params_, "log_loss": float(-search.best_score_)},
+        "selection": {"source": "reports/experiments.csv", "dev_seasons": [2023, 2024],
+                      "dev_log_loss": float(dev["dev_log_loss"]), "dev_accuracy": float(dev["dev_accuracy"]),
+                      "features": feats, "half_life": CHOSEN_HALF_LIFE, "rf_params": CHOSEN_RF},
         "elo": {**elo, "train_log_loss": elo_loss},
         "data_range": {"first_date": matches.date.min(), "last_date": matches.date.max(),
                        "matches": int(len(matches))},
@@ -180,12 +197,13 @@ def main() -> None:
 
     # ---- refit on everything for serving (same hyperparameters) ----
     full_aug = augment(table[table.season >= FIRST_TRAIN_SEASON].reset_index(drop=True))
-    final = RandomForestClassifier(random_state=RANDOM_STATE, n_jobs=-1, **search.best_params_)
-    final.fit(full_aug[FEATURES], full_aug["team1_won"].astype(int))
+    final = RandomForestClassifier(random_state=RANDOM_STATE, n_jobs=-1, **CHOSEN_RF)
+    final.fit(full_aug[feats], full_aug["team1_won"].astype(int),
+              sample_weight=recency_weights(full_aug.season, int(full_aug.season.max()), CHOSEN_HALF_LIFE))
 
     ARTIFACTS.mkdir(exist_ok=True)
     joblib.dump(final, ARTIFACTS / "model.joblib", compress=3)
-    metadata = {"features": FEATURES, **elo, "params": search.best_params_,
+    metadata = {"features": feats, **elo, "params": CHOSEN_RF, "half_life": CHOSEN_HALF_LIFE,
                 "train_seasons": [FIRST_TRAIN_SEASON, TRAIN_LAST_SEASON],
                 "test_seasons": metrics["test_seasons"], "n_train": int(len(train)), "n_test": int(len(test)),
                 "data_last_date": matches.date.max(), "sklearn_version": sklearn.__version__}

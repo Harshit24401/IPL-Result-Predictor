@@ -57,3 +57,20 @@ def test_bootstrap_ci_contains_point():
     lo, hi = bootstrap_ci(y, p)
     acc = (y == p).mean()
     assert lo <= acc <= hi and lo < hi
+
+
+def test_recency_weights_halve_per_half_life():
+    from ipl.train import recency_weights
+    w = recency_weights(pd.Series([2024, 2021, 2018]), last_season=2024, half_life=3)
+    assert list(np.round(w, 6)) == [1.0, 0.5, 0.25]
+    assert list(recency_weights(pd.Series([2024, 2010]), 2024, None)) == [1.0, 1.0]
+
+
+def test_dev_folds_train_strictly_before_eval():
+    from ipl.train import dev_folds
+    df = augment(toy(seasons=range(2009, 2026)))
+    folds = dev_folds(df, eval_seasons=[2023, 2024])
+    assert [int(df.season.iloc[va].unique()[0]) for _, va in folds] == [2023, 2024]
+    for tr, va in folds:
+        assert df.season.iloc[tr].max() < df.season.iloc[va].min()
+    assert all(df.season.iloc[np.concatenate([f[1] for f in folds])] <= 2024)
