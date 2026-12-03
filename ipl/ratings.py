@@ -22,7 +22,7 @@ Bowling rating  = expected runs saved in a full 4-over (24-ball) spell vs an ave
 """
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import defaultdict, deque
 from typing import Iterable
 
 K_BALLS = 60  # phantom balls faced for strike-rate shrinkage
@@ -31,6 +31,8 @@ K_BOWL = 120  # phantom balls bowled for economy / wicket-rate shrinkage
 RUNS_PER_WICKET = 20
 DEBUT_DISCOUNT = 0.8  # an unknown debutant is assumed a bit below an average player
 DEBUTANT = "debutant"
+RECENT_APPS = 10  # "recent form" window, in appearances
+K_RECENT_BALLS = 40  # recent rates are shrunk toward the player's own career rate, not the league
 
 
 class PlayerRatings:
@@ -38,15 +40,18 @@ class PlayerRatings:
         # player_id -> [appearances, runs, balls_faced, balls_bowled, runs_conceded, wickets]
         self._p: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0, 0, 0, 0])
         self._league = [0, 0, 0, 0, 0, 0]
+        self._recent: dict[str, deque] = defaultdict(lambda: deque(maxlen=RECENT_APPS))
 
     def update(self, rows: Iterable[dict]) -> None:
         for row in rows:
             vals = (1, int(row["runs"]), int(row["balls_faced"]), int(row["balls_bowled"]),
                     int(row["runs_conceded"]), int(row["wickets"]))
-            p = self._p[str(row["player_id"])]
+            pid = str(row["player_id"])
+            p = self._p[pid]
             for i, v in enumerate(vals):
                 p[i] += v
                 self._league[i] += v
+            self._recent[pid].append(vals)
 
     # League averages, with sensible T20 defaults before any data exists.
     def _league_rpb(self) -> float:
@@ -71,21 +76,54 @@ class PlayerRatings:
     def matches(self, player_id: str) -> int:
         return self._p[player_id][0] if self._known(player_id) else 0
 
+    # Career rates, shrunk toward the league.
+    def _career_bat(self, pid: str) -> tuple[float, float]:
+        app, runs, balls, *_ = self._p[pid]
+        rpb = (runs + K_BALLS * self._league_rpb()) / (balls + K_BALLS)
+        bpa = (balls + K_APP * self._league_bpa()) / (app + K_APP)
+        return rpb, bpa
+
+    def _career_bowl(self, pid: str) -> tuple[float, float]:
+        _, _, _, bb, rc, wk = self._p[pid]
+        econ = (rc + K_BOWL * self._league_econ()) / (bb + K_BOWL)
+        wpb = (wk + K_BOWL * self._league_wpb()) / (bb + K_BOWL)
+        return econ, wpb
+
+    def _bowl_value(self, econ: float, wpb: float) -> float:
+        return 24 * ((self._league_econ() - econ) + RUNS_PER_WICKET * (wpb - self._league_wpb()))
+
     def bat(self, player_id: str) -> float:
         if not self._known(player_id):
             return self._league_rpb() * self._league_bpa() * DEBUT_DISCOUNT
-        app, runs, balls, *_ = self._p[player_id]
-        rpb = (runs + K_BALLS * self._league_rpb()) / (balls + K_BALLS)
-        bpa = (balls + K_APP * self._league_bpa()) / (app + K_APP)
+        rpb, bpa = self._career_bat(player_id)
         return rpb * bpa
 
     def bowl(self, player_id: str) -> float:
+        if not self._known(player_id) or self._p[player_id][3] == 0:
+            return 0.0  # unknown, or never bowled: contributes nothing with the ball
+        return self._bowl_value(*self._career_bowl(player_id))
+
+    # Recent form: the last RECENT_APPS appearances, shrunk toward the player's OWN career
+    # rate. A long-standing player in a hot streak moves up; a 3-game streak barely moves.
+    def bat_recent(self, player_id: str) -> float:
         if not self._known(player_id):
+            return self.bat(player_id)
+        rpb_c, bpa_c = self._career_bat(player_id)
+        rec = self._recent[player_id]
+        runs = sum(v[1] for v in rec)
+        balls = sum(v[2] for v in rec)
+        rpb = (runs + K_RECENT_BALLS * rpb_c) / (balls + K_RECENT_BALLS)
+        bpa = (balls + K_APP * bpa_c) / (len(rec) + K_APP)
+        return rpb * bpa
+
+    def bowl_recent(self, player_id: str) -> float:
+        if not self._known(player_id) or self._p[player_id][3] == 0:
             return 0.0
-        _, _, _, bb, rc, wk = self._p[player_id]
-        if bb == 0:  # never bowled: contributes nothing with the ball
-            return 0.0
-        le, lw = self._league_econ(), self._league_wpb()
-        econ = (rc + K_BOWL * le) / (bb + K_BOWL)
-        wpb = (wk + K_BOWL * lw) / (bb + K_BOWL)
-        return 24 * ((le - econ) + RUNS_PER_WICKET * (wpb - lw))
+        econ_c, wpb_c = self._career_bowl(player_id)
+        rec = self._recent[player_id]
+        bb = sum(v[3] for v in rec)
+        rc = sum(v[4] for v in rec)
+        wk = sum(v[5] for v in rec)
+        econ = (rc + K_RECENT_BALLS * econ_c) / (bb + K_RECENT_BALLS)
+        wpb = (wk + K_RECENT_BALLS * wpb_c) / (bb + K_RECENT_BALLS)
+        return self._bowl_value(econ, wpb)

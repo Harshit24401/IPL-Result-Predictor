@@ -42,3 +42,14 @@ def test_matches_counts_appearances():
     pr.update([r("C")])
     pr.update([r("C", runs=5, balls=4)])
     assert pr.matches("C") == 2
+
+
+def test_recent_form_reacts_to_hot_streak():
+    pr = league()
+    for _ in range(40):
+        pr.update([r("D", runs=15, balls=14, out=1)])   # long ordinary career
+    for _ in range(10):
+        pr.update([r("D", runs=55, balls=28, out=1)])   # hot last ten
+    assert pr.bat_recent("D") > pr.bat("D")
+    assert pr.bat_recent("debutant") == pr.bat("debutant")
+    assert pr.bowl_recent("nobody") == 0.0

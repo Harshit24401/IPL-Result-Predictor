@@ -40,6 +40,9 @@ FEATURES: list[str] = [
     "xi_bat_diff",         # batting strength of the players actually on the field
     "xi_bowl_diff",        # bowling strength of the players actually on the field
     "xi_exp_diff",         # IPL experience of the side (median matches played)
+    "nrr_diff",            # net run rate over the last 10 matches: HOW MUCH a team wins/loses by
+    "xi_bat_recent_diff",  # batting strength using each player's last-10 form
+    "xi_bowl_recent_diff", # bowling strength using each player's last-10 form
 ]
 
 DIFF_FEATURES = [f for f in FEATURES if f.endswith("_diff")]
@@ -50,6 +53,11 @@ PSEUDO_GAMES = 2  # win rates start as if each team had won 1 of 2 games (i.e. 5
 CHASE_PSEUDO = 5  # venue chase rate starts as 5 games at the league-wide chase rate
 TOP_BATTERS = 7  # a T20 side bats roughly 7 deep...
 TOP_BOWLERS = 5  # ...and needs 5 bowlers. Fixed counts keep 11- and 12-player sides comparable.
+NRR_WINDOW = 10
+NRR_PSEUDO_OVERS = 40  # NRR starts as if each team had 2 average matches (40 overs each way)
+LEAGUE_RUN_RATE = 8.0  # runs per over used for those pseudo matches; cancels out in the diff
+MARGIN_FULL_RUNS = 50  # a win by 50+ runs counts as a maximal margin...
+MARGIN_FULL_WKTS = 10  # ...as does a 10-wicket win
 
 
 @dataclass
@@ -70,8 +78,11 @@ def _rate(wins: float, games: float, prior: float = 0.5, strength: float = PSEUD
 
 
 class FeatureEngine:
-    def __init__(self, elo_k: float = 24, elo_regress: float = 0.25) -> None:
+    def __init__(self, elo_k: float = 24, elo_regress: float = 0.25, elo_mov: float = 0.0) -> None:
         self.elo_k = elo_k
+        # Margin of victory: with elo_mov > 0 a thrashing moves ratings more than a
+        # last-ball win, because it says more about the gap between the teams.
+        self.elo_mov = elo_mov
         # Squads change a lot between seasons (auctions), so each new season every
         # team's Elo is pulled part of the way back towards average.
         self.elo_regress = elo_regress
@@ -84,6 +95,8 @@ class FeatureEngine:
         self._venue: dict[tuple, list] = defaultdict(lambda: [0, 0])  # (team, venue) -> [wins, games]
         self._chase: dict[str, list] = defaultdict(lambda: [0, 0])  # venue -> [chasing wins, games]
         self._league_chase = [0, 0]
+        # team -> last NRR_WINDOW matches of (runs for, overs faced, runs against, overs bowled)
+        self._nrr: dict[str, deque] = defaultdict(lambda: deque(maxlen=NRR_WINDOW))
 
     # ---- Elo ---------------------------------------------------------------
     def _rating(self, team: str, season: int | None) -> float:
@@ -108,14 +121,24 @@ class FeatureEngine:
             res = self._form[team]
             return _rate(sum(res), len(res))
 
-        def xi(players: list[str]) -> tuple[float, float, float]:
-            bats = sorted((r.bat(p) for p in players), reverse=True)[:TOP_BATTERS]
-            bowls = sorted((r.bowl(p) for p in players), reverse=True)[:TOP_BOWLERS]
-            exp = statistics.median(r.matches(p) for p in players) if players else 0.0
-            return sum(bats), sum(bowls), float(exp)
+        def top(values, n):
+            return sum(sorted(values, reverse=True)[:n])
 
-        b1, w1, e1 = xi(ctx.xi1)
-        b2, w2, e2 = xi(ctx.xi2)
+        def xi(players: list[str]) -> tuple[float, ...]:
+            exp = statistics.median(r.matches(p) for p in players) if players else 0.0
+            return (top((r.bat(p) for p in players), TOP_BATTERS),
+                    top((r.bowl(p) for p in players), TOP_BOWLERS),
+                    float(exp),
+                    top((r.bat_recent(p) for p in players), TOP_BATTERS),
+                    top((r.bowl_recent(p) for p in players), TOP_BOWLERS))
+
+        def nrr(team: str) -> float:
+            rf, of, ra, ob = (sum(x[i] for x in self._nrr[team]) for i in range(4))
+            pseudo_runs = NRR_PSEUDO_OVERS * LEAGUE_RUN_RATE
+            return (rf + pseudo_runs) / (of + NRR_PSEUDO_OVERS) - (ra + pseudo_runs) / (ob + NRR_PSEUDO_OVERS)
+
+        b1, w1, e1, br1, wr1 = xi(ctx.xi1)
+        b2, w2, e2, br2, wr2 = xi(ctx.xi2)
         h_w, h_g = self._h2h[(t1, t2)]
         league_chase = _rate(*self._league_chase)
         c_w, c_g = self._chase[v]
@@ -133,6 +156,9 @@ class FeatureEngine:
             "xi_bat_diff": b1 - b2,
             "xi_bowl_diff": w1 - w2,
             "xi_exp_diff": e1 - e2,
+            "nrr_diff": nrr(t1) - nrr(t2),
+            "xi_bat_recent_diff": br1 - br2,
+            "xi_bowl_recent_diff": wr1 - wr2,
         }
 
     # ---- state update (only AFTER features were taken) ---------------------
@@ -146,8 +172,27 @@ class FeatureEngine:
 
         r1, r2 = self._rating(t1, s), self._rating(t2, s)
         expected1 = 1.0 / (1.0 + 10 ** ((r2 - r1) / 400))
-        self._elo[t1] = r1 + self.elo_k * (won1 - expected1)
-        self._elo[t2] = r2 - self.elo_k * (won1 - expected1)
+        margin = 0.0  # 0 = last-ball finish (or super over), 1 = thrashing
+        if match["result"] == "normal":
+            margin = max(min(int(match.get("win_by_runs") or 0) / MARGIN_FULL_RUNS, 1.0),
+                         min(int(match.get("win_by_wickets") or 0) / MARGIN_FULL_WKTS, 1.0))
+        k = self.elo_k * (1 + self.elo_mov * margin)
+        self._elo[t1] = r1 + k * (won1 - expected1)
+        self._elo[t2] = r2 - k * (won1 - expected1)
+
+        # Net run rate, skipping rain-shortened (D/L) games where the targets are rescaled.
+        # As in the official rule, a side bowled out is charged its full 20 overs.
+        if not match.get("method") and match.get("bat_first") in (t1, t2):
+            def overs(balls, wkts):
+                return 20.0 if int(wkts) >= 10 else int(balls) / 6
+            bf = match["bat_first"]
+            ch = t2 if bf == t1 else t1
+            o_bf = overs(match["balls_bat_first"], match["wkts_bat_first"])
+            o_ch = overs(match["balls_chase"], match["wkts_chase"])
+            if o_bf > 0 and o_ch > 0:
+                rbf, rch = int(match["runs_bat_first"]), int(match["runs_chase"])
+                self._nrr[bf].append((rbf, o_bf, rch, o_ch))
+                self._nrr[ch].append((rch, o_ch, rbf, o_bf))
         self._elo_season[t1] = self._elo_season[t2] = s
 
         for team, w in ((t1, won1), (t2, 1 - won1)):

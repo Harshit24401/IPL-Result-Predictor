@@ -72,3 +72,33 @@ def test_new_franchise_starts_neutral(table):
     assert math.isfinite(gt_elo_minus_opp)
     # GT has never played, so its season and form features sit at the 0.5 prior.
     assert abs(gt_first["season_winpct_diff"]) <= 0.5
+
+
+def played(t1, t2, winner, runs1=180, runs2=170, by_runs=10, by_wkts=0, season=2024):
+    """A finished match where t1 batted first."""
+    return {"season": season, "team1": t1, "team2": t2, "venue": "Wankhede Stadium, Mumbai",
+            "toss_winner": t1, "toss_decision": "bat", "winner": winner, "result": "normal", "method": "",
+            "win_by_runs": by_runs, "win_by_wickets": by_wkts, "bat_first": t1,
+            "runs_bat_first": runs1, "balls_bat_first": 120, "wkts_bat_first": 5,
+            "runs_chase": runs2, "balls_chase": 120, "wkts_chase": 7}
+
+
+def test_nrr_rewards_big_wins():
+    eng = FeatureEngine()
+    eng.update(played("CSK", "MI", "CSK", runs1=220, runs2=140, by_runs=80), [])
+    assert eng.features(ctx())["nrr_diff"] > 0
+    assert FeatureEngine().features(ctx())["nrr_diff"] == 0.0
+
+
+def test_margin_elo_moves_more_for_big_margin():
+    big, small = FeatureEngine(elo_mov=1.0), FeatureEngine(elo_mov=1.0)
+    big.update(played("CSK", "MI", "CSK", by_runs=80), [])
+    small.update(played("CSK", "MI", "CSK", by_runs=1), [])
+    assert big.elo_prob("CSK", "MI") > small.elo_prob("CSK", "MI") > 0.5
+
+
+def test_margin_elo_off_by_default():
+    a, b = FeatureEngine(), FeatureEngine()
+    a.update(played("CSK", "MI", "CSK", by_runs=80), [])
+    b.update(played("CSK", "MI", "CSK", by_runs=1), [])
+    assert a.elo_prob("CSK", "MI") == b.elo_prob("CSK", "MI")
