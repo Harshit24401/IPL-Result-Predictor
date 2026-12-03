@@ -1,0 +1,22 @@
+# Output of the FIRST training run (all 13 original features, grid search over 2009-2024),
+# the one look at 2025-26 before the improvement round. Kept for disclosure; see README.
+elo params {'elo_k': 16, 'elo_regress': 0.5} 0.6945
+best params {'max_depth': 4, 'max_features': 'sqrt', 'min_samples_leaf': 20, 'n_estimators': 300} 0.6944
+{
+ "accuracy": 0.4791666666666667,
+ "accuracy_ci95": [
+  0.3888888888888889,
+  0.5625
+ ],
+ "log_loss": 0.6972280067838841,
+ "brier": 0.2520452038941511,
+ "roc_auc": 0.46105428796223447,
+ "n": 144
+} {
+ "coin_flip": 0.5,
+ "toss_winner": 0.5555555555555556,
+ "higher_elo": 0.5069444444444444,
+ "better_form": 0.5694444444444444,
+ "home_team": 0.4580152671755725,
+ "home_team_n": 131
+}

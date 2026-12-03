@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IPL Match Predictor</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>IPL match predictor</h1>
+    <p>Pick the teams, venue, toss and playing XIs. The model gives each side's chance of winning, using only what was known before the match.</p>
+  </header>
+
+  <main class="layout">
+    <form id="setup" class="setup" novalidate>
+      <fieldset class="teams">
+        <legend>Teams</legend>
+        <label>Team 1 <select id="team1" required></select></label>
+        <span class="vs" aria-hidden="true">v</span>
+        <label>Team 2 <select id="team2" required></select></label>
+      </fieldset>
+
+      <fieldset class="conditions">
+        <legend>Venue and toss</legend>
+        <label class="wide">Venue <select id="venue" required></select></label>
+        <label>Toss won by <select id="toss_winner" required></select></label>
+        <label>Chose to <select id="toss_decision" required>
+          <option value="field">Field first</option>
+          <option value="bat">Bat first</option>
+        </select></label>
+      </fieldset>
+
+      <div class="xis">
+        <section class="xi" id="xi-1" aria-labelledby="xi-1-title">
+          <h2 id="xi-1-title">Team 1 XI</h2>
+          <ol class="players"></ol>
+          <div class="add"></div>
+          <label class="impact">Impact Player (optional) <select></select></label>
+        </section>
+        <section class="xi" id="xi-2" aria-labelledby="xi-2-title">
+          <h2 id="xi-2-title">Team 2 XI</h2>
+          <ol class="players"></ol>
+          <div class="add"></div>
+          <label class="impact">Impact Player (optional) <select></select></label>
+        </section>
+      </div>
+
+      <p id="form-error" class="error" role="alert" hidden></p>
+      <button id="predict" type="submit" disabled>Predict winner</button>
+    </form>
+
+    <aside class="result" aria-live="polite">
+      <div id="result-empty" class="empty">
+        <p>Choose two teams to load their most recent XIs, then press <strong>Predict winner</strong>.</p>
+      </div>
+      <div id="result" hidden>
+        <p class="verdict"><span id="winner-name"></span> to win</p>
+        <div class="tug" id="tug">
+          <div class="side one"><span class="pct" id="p1"></span><span class="code" id="c1"></span></div>
+          <div class="side two"><span class="code" id="c2"></span><span class="pct" id="p2"></span></div>
+        </div>
+        <p class="caveat" id="caveat"></p>
+        <details class="inputs">
+          <summary>What the model looked at</summary>
+          <table id="feature-table"><tbody></tbody></table>
+        </details>
+      </div>
+    </aside>
+  </main>
+
+  <section class="model" id="model" aria-labelledby="model-title">
+    <h2 id="model-title">How accurate is it?</h2>
+    <p id="model-summary" class="lede"></p>
+    <div class="model-grid">
+      <figure>
+        <figcaption>Share of 2025–26 matches called correctly</figcaption>
+        <div id="baselines" class="bars"></div>
+      </figure>
+      <figure>
+        <figcaption>Does a 60% call win 60% of the time?</figcaption>
+        <table id="calibration">
+          <thead><tr><th>Model said</th><th>Matches</th><th>Average call</th><th>Actually won</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </figure>
+      <figure>
+        <figcaption>What the model leans on most</figcaption>
+        <ol id="importance" class="importance"></ol>
+      </figure>
+    </div>
+    <p id="model-note" class="note"></p>
+  </section>
+
+  <footer class="foot">
+    <p>Data: <a href="https://cricsheet.org">Cricsheet</a> ball-by-ball IPL records. API docs at <a href="/docs">/docs</a>.</p>
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
