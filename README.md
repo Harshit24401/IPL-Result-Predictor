@@ -23,7 +23,7 @@ No download is needed: the processed data (`data/processed/`) and the trained mo
 .venv/bin/python -m ipl.ingest       # JSON -> data/processed/*.csv
 .venv/bin/python -m ipl.experiment   # optional: re-run the variant comparison (reports/experiments.csv)
 .venv/bin/python -m ipl.train        # train, evaluate, write artifacts/
-.venv/bin/pytest                     # 56 tests
+.venv/bin/pytest                     # 60 tests
 ```
 
 ## Data
@@ -87,11 +87,12 @@ The side's batting strength sums the **top 7** ratings and its bowling strength 
 ### Training and evaluation (`ipl/train.py`, `ipl/experiment.py`)
 
 - **Target:** binary, "did team 1 win?". The page still shows the predicted winner's name.
-- **Orientation augmentation:** every training match appears twice, once from each side, with the label flipped. Without this, the model could learn a quirk of how Cricsheet orders teams: team 1 bats first in 76% of matches. At prediction time both orientations are scored and averaged, so the answer cannot depend on which team you pick as "Team 1".
+- **Orientation augmentation:** every training match appears twice, once from each side, with the label flipped. Without this, the model could learn a quirk of how Cricsheet orders teams: team 1 bats first in 76% of matches (`team1_bats_first_share` in `metrics.json`). At prediction time both orientations are scored and averaged, so the answer cannot depend on which team you pick as "Team 1".
 - **Time split:** training uses 2009–2024, testing uses **2025 and 2026 (144 matches)**. 2008 rows are dropped from training because, with no history, every feature is just its starting value. No random split is used anywhere.
-- **Choosing the model:** 72 variants were compared in `ipl/experiment.py`: six feature sets, recency weighting with a half-life of 2 seasons, 4 seasons, or none, margin-aware Elo on or off, and tree depth 3 or 5. Each variant was trained on seasons before *s* and scored on *s*, for the dev seasons 2023 and 2024 (the Impact Player era inside the training years). Variants were ranked by pooled log-loss. **The test seasons were not used to choose anything.** All 72 results are in `reports/experiments.csv`.
+- **Choosing the model:** 72 variants were compared in `ipl/experiment.py`: six feature sets, recency weighting with a half-life of 2 seasons, 4 seasons, or none, margin-aware Elo on or off, and tree depth 3 or 5. Each variant was trained on seasons before *s* and scored on *s*, for the dev seasons 2023 and 2024 (the Impact Player era inside the training years). Variants were ranked by pooled log-loss, and all 72 results are in `reports/experiments.csv`. No variant was scored on 2025–26. **Disclosure:** before this round, one first configuration was run on 2025–26 (output in `reports/first_run_log.txt`). Its per-feature results were inspected, and that diagnosis — some player features pointing the opposite way in the Impact Player era — is why the round focused on 2023–24 and recency weighting. So the test seasons are not perfectly untouched: they shaped *what was tried*, though never *which variant won*.
 - **Chosen configuration:** the 14 features above; recent seasons weighted more (weight halves every 2 seasons back); Elo with K = 16, 50% pull-back each new season, margin-aware; 400 trees, maximum depth 3, at least 20 matches per leaf, √(features) tried per split.
 - **Serving model:** after the test numbers were recorded, the same configuration was refit on all seasons (2009–2026). The metrics shown are still the held-out test numbers.
+- **Which season a prediction is for:** during a season, predictions use that season's record so far. Once the last season in the data is over (no match for 30 days), a prediction is treated as the opener of the *next* season: season records start at zero and Elo is pulled back toward average, exactly as every season opener looked in training.
 
 ## Results
 
@@ -114,13 +115,13 @@ Simple rules on the same 144 matches:
 | Coin flip | 50.0% |
 | Home team wins (131 matches with exactly one home side) | 45.8% |
 
-On the dev seasons 2023–24, the same rules scored very differently: toss winner 45.1%, better form 48.6%, higher Elo 50.7%. The chasing side's win rate also swings between 43% and 68% from season to season. With about 145 matches, a few points either way is luck, and no rule or model here is reliably better than a coin flip.
+On the dev seasons 2023–24 (144 matches), the same rules scored very differently: toss winner 45.1%, better form 48.6%, higher Elo 47.9%. The chasing side's win rate also swings between 43% and 68% from season to season. Both sets of figures are recorded in `artifacts/metrics.json` (`dev_baselines`, `chase_win_rate_by_season`). With about 145 matches, a few points either way is luck, and no rule or model here is reliably better than a coin flip.
 
 ### How to read this
 
 - The model's probabilities are very slightly better than saying 50/50 every time (log-loss 0.690 vs 0.693). Its win/loss calls are not reliably better than chance. The 95% interval for accuracy includes 50%.
 - The rules that happen to beat 50% on the test seasons fell *below* 50% on the dev seasons. Picking one of them after seeing the test numbers would be fitting to noise.
-- The first version of this model, trained on all features with a standard grid search, scored 47.9% (AUC 0.46) on the same test seasons. That run happened once, before the improvement round, and it is disclosed here. The improvement round itself used only the dev seasons.
+- The first version of this model, trained on the 13 original features with a standard grid search, scored 47.9% (AUC 0.46) on the same test seasons (`reports/first_run_log.txt`). As disclosed above, looking at that run influenced what the improvement round tried; the round itself scored variants only on the dev seasons.
 - The previous version of this project reported 75% accuracy. That came from end-of-season statistics leaking into the features, plus metrics that were hard-coded rather than measured.
 
 ### Limitations
@@ -145,8 +146,8 @@ ipl/predict.py      serving logic: replay history, predict a hypothetical match
 app/main.py         FastAPI routes and input validation
 web/                the page (HTML, CSS, vanilla JS)
 artifacts/          model.joblib, metadata.json, metrics.json
-reports/            experiments.csv
-tests/              pytest suite (56 tests)
+reports/            experiments.csv, first_run_log.txt
+tests/              pytest suite (60 tests)
 ```
 
 ## API
@@ -164,9 +165,9 @@ Invalid input (same team twice, toss winner not playing, an XI without exactly 1
 
 ## Likely viva questions
 
-**Why is the accuracy so low?** T20 cricket is close to random given pre-match information: one over can swing a match. Published honest estimates for IPL sit in the low-to-mid 50s. With 144 test matches, we cannot distinguish this model from 50%, and the README says so rather than reporting a leaked number.
+**Why is the accuracy so low?** T20 cricket is close to random given pre-match information: one over can swing a match, and in this data even simple rules like "the toss winner wins" land anywhere between 45% and 56% depending on the seasons tested. With 144 test matches, we cannot distinguish this model from 50%, and the README says so rather than reporting a leaked number.
 
-**How do you know there is no leakage?** The engine computes features before updating its state with each result, and a test proves that features for early matches are unchanged when later matches are added. The split is by time, and the test seasons were not used for any choice.
+**How do you know there is no leakage?** The engine computes features before updating its state with each result, and a test proves that features for early matches are unchanged when later matches are added. The split is by time, and no variant was ever scored on the test seasons (with the one first-run look disclosed above).
 
 **Why not a random train/test split?** It would let the model learn from a May 2025 match and be tested on an April 2025 match. That is using the future.
 

@@ -299,9 +299,11 @@ async function loadModelCard() {
   const t = m.test;
   const [lo, hi] = t.accuracy_ci95;
   $("#model-summary").textContent =
-    `Tested on ${t.n} matches from ${m.test_seasons.join(" and ")} that it never saw while being built, ` +
+    `Tested on ${t.n} matches from ${m.test_seasons.join(" and ")} that it was never trained on, ` +
     `it called ${pct(t.accuracy)} correctly (95% range ${pct(lo)}–${pct(hi)}). ` +
-    `That range includes 50%, so on this evidence it cannot be told apart from a coin flip. ` +
+    (lo <= 0.5 && hi >= 0.5
+      ? "That range includes 50%, so on this evidence it cannot be told apart from a coin flip. "
+      : `That range ${lo > 0.5 ? "is above" : "is below"} 50%. `) +
     `Its probabilities are slightly better than guessing 50/50 every time ` +
     `(log-loss ${t.log_loss.toFixed(3)} against 0.693 for a coin flip).`;
 
@@ -329,7 +331,8 @@ async function loadModelCard() {
   }));
   const ci = document.createElement("p");
   ci.className = "ci";
-  ci.textContent = `Dashed line is 50%. With ${t.n} matches, any of these could move by about 8 points through luck alone.`;
+  const halfWidth = Math.round(((hi - lo) / 2) * 100);
+  ci.textContent = `Dashed line is 50%. With ${t.n} matches, any of these could move by about ${halfWidth} points through luck alone.`;
   $("#baselines").append(ci);
 
   $("#calibration tbody").replaceChildren(...m.calibration.map((c) => {

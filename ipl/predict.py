@@ -7,6 +7,7 @@ state" fed to the saved model. Same code path as training, so no train/serve mis
 """
 from __future__ import annotations
 
+import datetime
 import json
 from pathlib import Path
 
@@ -19,24 +20,42 @@ from ipl.ratings import DEBUTANT
 
 ROOT = Path(__file__).resolve().parent.parent
 VENUES_SINCE = 2022  # offer grounds used in recent seasons only
+SEASON_OVER_AFTER_DAYS = 30  # no IPL match for a month = that season has finished
+
+
+def serving_season(matches: pd.DataFrame, today: datetime.date | None = None) -> int:
+    """Which season a prediction is "for".
+
+    Mid-season, it is the current season, so this year's record counts. Once the last
+    season in the data is over, the next real match opens a NEW season. Training saw
+    every season opener with a zero season record and Elo pulled back toward average,
+    so serving must present the same situation rather than last year's full record.
+    """
+    today = today or datetime.date.today()
+    last_date = datetime.date.fromisoformat(str(matches.date.max()))
+    last_season = int(matches.season.max())
+    if (today - last_date).days > SEASON_OVER_AFTER_DAYS:
+        return max(last_season + 1, today.year)
+    return last_season
 
 
 class Predictor:
     def __init__(self, model, metadata: dict, metrics: dict, engine: FeatureEngine,
-                 matches: pd.DataFrame, innings: pd.DataFrame, names: dict[str, str]) -> None:
+                 matches: pd.DataFrame, innings: pd.DataFrame, names: dict[str, str],
+                 today: datetime.date | None = None) -> None:
         self.model = model
         self.metadata = metadata
         self._metrics = metrics
         self.engine = engine
         self.features: list[str] = metadata["features"]
-        self.season: int = int(matches.season.max())
+        self.season: int = serving_season(matches, today)
         self._matches = matches
         self._innings = innings
         self._names = names
 
     @classmethod
     def load(cls, artifacts_dir: Path = ROOT / "artifacts",
-             processed_dir: Path = ROOT / "data" / "processed") -> "Predictor":
+             processed_dir: Path = ROOT / "data" / "processed", today: datetime.date | None = None) -> "Predictor":
         metadata = json.loads((Path(artifacts_dir) / "metadata.json").read_text())
         metrics = json.loads((Path(artifacts_dir) / "metrics.json").read_text())
         model = joblib.load(Path(artifacts_dir) / "model.joblib")
@@ -44,7 +63,8 @@ class Predictor:
         engine = FeatureEngine(metadata["elo_k"], metadata["elo_regress"], metadata.get("elo_mov", 0.0))
         build_feature_table(matches, innings, engine)  # replay history -> engine holds the latest state
         players = pd.read_csv(Path(processed_dir) / "players.csv", dtype=str)
-        return cls(model, metadata, metrics, engine, matches, innings, dict(zip(players.player_id, players.name)))
+        return cls(model, metadata, metrics, engine, matches, innings,
+                   dict(zip(players.player_id, players.name)), today)
 
     # ---- lookups for the UI ------------------------------------------------
     def teams(self) -> list[dict]:
@@ -70,7 +90,7 @@ class Predictor:
         side = "1" if last.team1 == team else "2"
         last_xi = [p for p in str(last[f"xi{side}"]).split(";") if p]
         impact = str(last[f"impact{side}"])
-        season_ids = set(m[m.season == self.season].match_id)
+        season_ids = set(m[m.season == m.season.max()].match_id)
         inn = self._innings
         ids = inn[(inn.team == team) & inn.match_id.isin(season_ids)].player_id.unique().tolist()
         ids = list(dict.fromkeys(last_xi + ids))  # last XI first, keep order, no duplicates

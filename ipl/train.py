@@ -1,17 +1,24 @@
-"""Train and honestly evaluate the RandomForest.
+"""Train the chosen RandomForest and evaluate it once on held-out seasons.
 
 Evaluation design (the part examiners will poke at):
-- Time split, never random. Train on seasons <= 2024, test on 2025+ which the model
-  never sees during tuning. A random split would let the model train on a match from
-  May 2025 and be tested on one from April 2025: that is peeking at the future.
-- Hyperparameters are chosen by season-by-season cross-validation inside the training
-  years: train on seasons < s, validate on season s, for each s.
+- Time split, never random. Train on seasons 2009-2024, test on 2025+. A random split
+  would let the model train on a match from May 2025 and be tested on one from April
+  2025: that is peeking at the future.
+- The configuration (features, recency weighting, Elo settings, tree size) was chosen
+  in ipl/experiment.py by scoring 72 variants on the dev seasons 2023 and 2024 only,
+  each trained on earlier seasons. The chosen values are the CHOSEN_* constants below.
+- Disclosure: before that round, a first configuration was run once on 2025-26 and its
+  per-feature results were inspected. That diagnosis (some player features reversed in
+  the Impact Player era) is why the round focused on 2023-24 and recency weighting.
+  So the test seasons are not pristine; they were never used to score a variant.
+- Elo K and season pull-back are picked by how well Elo alone predicts the training
+  seasons (<= 2024). experiment.py picked them on <= 2022 for its dev folds; both
+  chose K=16, pull-back 0.5.
 - Orientation augmentation: every training match appears twice, once from each team's
   side, with the label flipped. Otherwise the model could learn "Cricsheet's team1 tends
-  to be X" instead of cricket. Both copies share a match_id and a season, so they always
-  land in the same fold.
-- The model is compared with simple baselines on the same test matches. Beating
-  "the toss winner wins" or "the higher-rated team wins" is the real claim.
+  to be X" instead of cricket.
+- The model is compared with simple baselines on the same test matches, and the same
+  baselines are also recorded for the dev seasons to show how much they move by chance.
 """
 from __future__ import annotations
 
@@ -38,6 +45,7 @@ ELO_GRID = {"elo_k": [16, 24, 32], "elo_regress": [0.0, 0.25, 0.5]}
 # Final configuration, chosen in the improvement round (ipl/experiment.py) by the lowest
 # pooled log-loss on the 2023-24 dev seasons, without looking at the test seasons.
 # Every variant tried is listed in reports/experiments.csv.
+DEV_SEASONS = [2023, 2024]
 CHOSEN_FEATURES = FEATURES[:13] + ["nrr_diff"]
 CHOSEN_HALF_LIFE = 2  # seasons
 CHOSEN_ELO_MOV = 1.0
@@ -161,6 +169,7 @@ def main() -> None:
     model.fit(train_aug[feats], train_aug["team1_won"].astype(int),
               sample_weight=recency_weights(train_aug.season, TRAIN_LAST_SEASON, CHOSEN_HALF_LIFE))
     dev = pd.read_csv("reports/experiments.csv").iloc[0].to_dict()
+    dev_rows = table[table.season.isin(DEV_SEASONS)]
 
     # ---- the one and only look at the test seasons ----
     y = test["team1_won"].astype(int).to_numpy()
@@ -177,6 +186,11 @@ def main() -> None:
             "roc_auc": float(roc_auc_score(y, p)), "n": int(len(y)),
         },
         "baselines": baselines(test),
+        # Same rules on the dev seasons, computed with the chosen Elo settings.
+        "dev_baselines": {"seasons": DEV_SEASONS, "n": int(len(dev_rows)), **baselines(dev_rows)},
+        "team1_bats_first_share": float((matches.bat_first == matches.team1).mean()),
+        "chase_win_rate_by_season": {int(s): float(g) for s, g in matches[matches.result == "normal"]
+                                     .assign(cw=lambda d: d.winner != d.bat_first).groupby("season").cw.mean().items()},
         "calibration": calibration(y, p),
         "feature_importance": sorted(
             [{"feature": f, "importance": float(m), "std": float(s)}

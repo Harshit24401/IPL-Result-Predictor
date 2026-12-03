@@ -56,3 +56,23 @@ def test_teams_and_venues(pred):
     assert [t["code"] for t in pred.teams()] == ACTIVE_TEAMS
     assert "Wankhede Stadium, Mumbai" in pred.venues()
     assert pred.metrics()["test"]["n"] > 0
+
+
+def test_serves_next_season_once_last_season_is_over():
+    import datetime
+    p = Predictor.load(today=datetime.date(2026, 12, 1))  # data ends 2026-05-31: season over
+    assert p.season == 2027
+    c = ctx(p)
+    f = p.predict(c)["features"]
+    assert f["season_winpct_diff"] == 0.0  # nobody has played in 2027 yet
+
+
+def test_serves_current_season_mid_season():
+    import datetime
+    p = Predictor.load(today=datetime.date(2026, 6, 5))
+    assert p.season == 2026
+
+
+def test_metrics_has_dev_baselines(pred):
+    dev = pred.metrics()["dev_baselines"]
+    assert dev["seasons"] == [2023, 2024] and 0 < dev["higher_elo"] < 1

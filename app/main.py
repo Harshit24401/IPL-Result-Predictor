@@ -56,12 +56,13 @@ class PredictRequest(BaseModel):
         for side, xi in (("xi1", self.xi1), ("xi2", self.xi2)):
             if len(xi) != 11:
                 raise ValueError(f"{side} must have exactly 11 players, got {len(xi)}")
-        named = [p for p in self.xi1 + self.xi2 if p != DEBUTANT]
-        if len(named) != len(set(named)):
-            raise ValueError("a player appears twice (within or across the XIs)")
         for imp, xi, other in ((self.impact1, self.xi1, self.xi2), (self.impact2, self.xi2, self.xi1)):
             if imp and imp != DEBUTANT and (imp in xi or imp in other):
                 raise ValueError("an Impact Player cannot already be in an XI")
+        # Everyone taking part, Impact Players included: a real player can appear only once.
+        named = [p for p in self.xi1 + self.xi2 + [self.impact1, self.impact2] if p and p != DEBUTANT]
+        if len(named) != len(set(named)):
+            raise ValueError("a player appears twice (within or across the sides)")
         return self
 
 

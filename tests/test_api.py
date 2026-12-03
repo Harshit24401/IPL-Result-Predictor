@@ -99,3 +99,10 @@ def test_players_search(client):
 
 def test_model_endpoint_matches_file(client):
     assert client.get("/api/model").json() == json.loads((ROOT / "artifacts/metrics.json").read_text())
+
+
+def test_same_impact_player_for_both_sides_422(client):
+    b = body(client)
+    b["impact2"] = b["impact1"]
+    assert b["impact1"]
+    assert client.post("/api/predict", json=b).status_code == 422
