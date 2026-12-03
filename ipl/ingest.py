@@ -20,7 +20,9 @@ from ipl.names import normalise_team, normalise_venue
 PROCESSED_DIR = Path("data/processed")
 
 MATCH_COLUMNS = ["match_id", "date", "season", "venue", "city", "team1", "team2", "toss_winner",
-                 "toss_decision", "winner", "result", "method", "xi1", "xi2", "impact1", "impact2"]
+                 "toss_decision", "winner", "result", "method", "xi1", "xi2", "impact1", "impact2",
+                 "win_by_runs", "win_by_wickets", "bat_first",
+                 "runs_bat_first", "balls_bat_first", "wkts_bat_first", "runs_chase", "balls_chase", "wkts_chase"]
 INNINGS_COLUMNS = ["match_id", "player_id", "team", "runs", "balls_faced", "dismissed",
                    "balls_bowled", "runs_conceded", "wickets"]
 
@@ -65,11 +67,17 @@ def parse_match(raw: dict, match_id: str) -> tuple[dict, list[dict]]:
         for n in plist:
             row(n, team_raw)
 
+    # Team totals per innings (runs incl. extras, legal balls, wickets), in batting order.
+    # These feed net run rate and margin-aware Elo.
+    totals: list[dict] = []
+
     for inn in raw.get("innings", []):
         # Super overs decide ties but are not normal cricket; keep them out of player stats.
         if inn.get("super_over"):
             continue
         bat_team = inn["team"]
+        tot = {"team": normalise_team(bat_team), "runs": 0, "balls": 0, "wkts": 0}
+        totals.append(tot)
         bowl_team = raw_t2 if bat_team == raw_t1 else raw_t1
         for over in inn["overs"]:
             for d in over["deliveries"]:
@@ -85,6 +93,10 @@ def parse_match(raw: dict, match_id: str) -> tuple[dict, list[dict]]:
                 is_noball = "noballs" in extras
                 batter = row(d["batter"], bat_team)
                 bowler = row(d["bowler"], bowl_team)
+                tot["runs"] += d["runs"]["total"]
+                if not (is_wide or is_noball):
+                    tot["balls"] += 1
+                tot["wkts"] += sum(1 for w in d.get("wickets", []) if w["kind"] not in NOT_DISMISSALS)
                 batter["runs"] += d["runs"]["batter"]
                 if not is_wide:  # a wide is not a ball the batter faced
                     batter["balls_faced"] += 1
@@ -120,7 +132,14 @@ def parse_match(raw: dict, match_id: str) -> tuple[dict, list[dict]]:
         "xi2": ids(raw_t2),
         "impact1": impact[raw_t1],
         "impact2": impact[raw_t2],
+        "win_by_runs": int(outcome.get("by", {}).get("runs", 0)) if result == "normal" else 0,
+        "win_by_wickets": int(outcome.get("by", {}).get("wickets", 0)) if result == "normal" else 0,
     }
+    first = totals[0] if totals else {"team": "", "runs": 0, "balls": 0, "wkts": 0}
+    chase = totals[1] if len(totals) > 1 else {"runs": 0, "balls": 0, "wkts": 0}
+    match.update(bat_first=first["team"], runs_bat_first=first["runs"], balls_bat_first=first["balls"],
+                 wkts_bat_first=first["wkts"], runs_chase=chase["runs"], balls_chase=chase["balls"],
+                 wkts_chase=chase["wkts"])
     return match, list(stats.values())
 
 
